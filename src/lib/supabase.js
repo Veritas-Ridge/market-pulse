@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import {
   computePositions, computeRealizedSummary, assertNoNewOversell, parsePositionId, defaultLotMethod,
 } from './positionEngine'
+import { localToday } from './utils'
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
@@ -215,7 +216,7 @@ export const transactionsApi = {
       ? Number(totalAmount)
       : (sharesNum != null && priceNum != null ? sharesNum * priceNum : null)
     const sym = symbol.toUpperCase()
-    const date = occurredAt || new Date().toISOString().slice(0, 10)
+    const date = occurredAt || localToday()
     const isSplit = transactionType === 'split'
     if (transactionType === 'sell' || isSplit) {
       const before = await listForPosition(userId, sym, assetType)
@@ -244,7 +245,8 @@ export const transactionsApi = {
         occurred_at: date,
         notes: notes || null,
         source: source || 'manual',
-        lot_method: transactionType === 'sell' ? (lotMethod || null) : null,
+        // Store the default the form promises. A blank would be read as average cost.
+        lot_method: transactionType === 'sell' ? (lotMethod || defaultLotMethod(assetType)) : null,
         ...(isSplit ? { split_ratio: Number(splitRatio) } : {}),
       })
       .select()
@@ -262,6 +264,7 @@ export const transactionsApi = {
     if (patch.occurredAt !== undefined) updates.occurred_at = patch.occurredAt
     if (patch.notes !== undefined) updates.notes = patch.notes
     if (patch.transactionType !== undefined) updates.transaction_type = patch.transactionType
+    if (patch.lotMethod !== undefined) updates.lot_method = patch.lotMethod
     if (patch.splitRatio !== undefined) updates.split_ratio = patch.splitRatio
 
     const { data: current, error: fetchErr } = await supabase

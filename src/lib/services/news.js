@@ -72,18 +72,16 @@ async function fetchAll({ state = 'Arizona' } = {}) {
  * scores every article against the user's holdings/watchlist/rules and adds a
  * `forYou` lens plus per-article `relevance` / `matchedTickers` annotations.
  *
- * For guests, pass `anonymousContext: { watchlist, transactions }` so the
- * curator has something to anchor on (the function reads authed users from the
- * DB via their session token automatically).
+ * The user is read from their session token. Guests get the feed unscored.
  *
  * Never throws and always returns the canonical fetchAll shape (plus the
  * curation extras): on any failure it transparently falls back to the
  * uncurated feed so the dashboard always renders.
  */
-async function fetchCurated({ state = 'Arizona', anonymousContext = null } = {}) {
+async function fetchCurated({ state = 'Arizona' } = {}) {
   try {
     const { data, error } = await supabase.functions.invoke('curate-news', {
-      body: { state, anonymousContext },
+      body: { state },
     })
     if (error || !data || !data.all) {
       if (error) console.warn('[news] curate failed, using base feed:', error.message)

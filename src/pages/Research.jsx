@@ -13,6 +13,7 @@ import PriceChart from '../components/research/PriceChart'
 import BenchDossier from '../components/research/BenchDossier'
 
 import { useAuth } from '../contexts/AuthContext'
+import { formatDay } from '../lib/utils'
 import { useAnonymousStore } from '../contexts/AnonymousStoreContext'
 import { Link } from 'react-router-dom'
 import { Lock } from 'lucide-react'
@@ -233,7 +234,7 @@ function MarketOverview() {
               </div>
               {item.date && (
                 <div className="text-[10px] text-text-muted mt-1">
-                  as of {new Date(item.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                  as of {formatDay(item.date)}
                 </div>
               )}
             </div>
@@ -283,7 +284,7 @@ function MarketOverview() {
       {/* Footer */}
       {overview?.asOf && (
         <div className="text-xs text-text-muted text-right">
-          Prices as of {new Date(`${overview.asOf.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}
+          Prices as of {formatDay(overview.asOf)}
         </div>
       )}
     </div>

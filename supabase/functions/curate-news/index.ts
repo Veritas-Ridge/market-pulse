@@ -3,7 +3,7 @@
 //
 // Layers a relevance pass on top of fetch-news. Where fetch-news narrows by
 // source/topic, this narrows by relevance to the user's ACTUAL portfolio:
-//   1. Resolve the user (auth token -> DB, or anonymousContext from the body)
+//   1. Resolve the user. Guests get the base feed with no Claude pass.
 //   2. Build a profile: held tickers + company names, watchlist, rule sectors
 //   3. Pull the narrowed feed from fetch-news
 //   4. Ask Claude Haiku to score each article 0-1 for relevance to the profile
@@ -17,10 +17,11 @@
 // Secrets: ANTHROPIC_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 //
 // POST /functions/v1/curate-news
-// Body: { state?: string, anonymousContext?: { watchlist?, transactions? } }
+// Body: { state?: string }
 // Response: { all, local, national, business, forYou, curated, profileTickers }
 
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
+import { netHoldings } from '../_shared/holdings.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0'
 
 const CORS_HEADERS = {
@@ -55,19 +56,9 @@ interface Profile {
 
 // --- Net-position resolver (lightweight; we only need which symbols are held) ---
 // Mirrors the spirit of positionEngine without lot-level detail: a symbol is
-// "held" if cumulative buy shares exceed sell shares.
+// "held" if any shares remain after buys, sells and splits.
 function heldSymbols(transactions: any[]): { symbol: string; name: string }[] {
-  const net = new Map<string, { shares: number; name: string }>()
-  for (const t of transactions || []) {
-    const symbol = String(t.symbol || '').toUpperCase()
-    if (!symbol) continue
-    const entry = net.get(symbol) || { shares: 0, name: '' }
-    if (!entry.name && t.name) entry.name = String(t.name)
-    const shares = Number(t.shares) || 0
-    if (t.transaction_type === 'buy') entry.shares += shares
-    else if (t.transaction_type === 'sell') entry.shares -= shares
-    net.set(symbol, entry)
-  }
+  const net = netHoldings(transactions)
   const out: { symbol: string; name: string }[] = []
   for (const [symbol, v] of net) {
     if (v.shares > 1e-8) out.push({ symbol, name: v.name })
@@ -85,7 +76,7 @@ async function buildAuthedProfile(supabaseAdmin: any, userId: string): Promise<P
   try {
     const { data: txns } = await supabaseAdmin
       .from('transactions')
-      .select('symbol, name, asset_type, transaction_type, shares')
+      .select('*')
       .eq('user_id', userId)
     for (const h of heldSymbols(txns || [])) {
       tickers.add(h.symbol)
@@ -136,22 +127,6 @@ async function buildAuthedProfile(supabaseAdmin: any, userId: string): Promise<P
     sectors: [...sectors],
     exclusions,
   }
-}
-
-function buildAnonProfile(ctx: { watchlist?: any[]; transactions?: any[] } | null): Profile {
-  const tickers = new Set<string>()
-  const names = new Set<string>()
-  if (ctx?.watchlist) {
-    for (const w of ctx.watchlist) {
-      if (w.symbol) tickers.add(String(w.symbol).toUpperCase())
-      if (w.name) names.add(String(w.name))
-    }
-  }
-  for (const h of heldSymbols(ctx?.transactions || [])) {
-    tickers.add(h.symbol)
-    if (h.name) names.add(h.name)
-  }
-  return { tickers: [...tickers], names: [...names].slice(0, 40), sectors: [], exclusions: '' }
 }
 
 async function callInternalFunction(fnName: string, body: any): Promise<any> {
@@ -255,7 +230,7 @@ serve(async (req: Request): Promise<Response> => {
 
   const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY)
 
-  let body: { state?: string; anonymousContext?: any }
+  let body: { state?: string }
   try {
     body = await req.json()
   } catch {
@@ -285,10 +260,15 @@ serve(async (req: Request): Promise<Response> => {
     profileTickers: [] as string[],
   }
 
+  // Scoring costs money per call, so guests stop here.
+  if (!userId) {
+    return new Response(JSON.stringify(baseResponse), {
+      status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+    })
+  }
+
   try {
-    const profile = userId
-      ? await buildAuthedProfile(supabaseAdmin, userId)
-      : buildAnonProfile(body.anonymousContext || null)
+    const profile = await buildAuthedProfile(supabaseAdmin, userId)
 
     // No tickers to anchor on -> nothing to curate against. Return base feed.
     if (profile.tickers.length === 0) {

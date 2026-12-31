@@ -17,6 +17,7 @@
 // Response: { events, earningsAvailable, note, profileSymbols, generatedAt }
 
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
+import { netHoldings } from '../_shared/holdings.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0'
 
 const CORS_HEADERS = {
@@ -43,17 +44,7 @@ interface CalendarEvent {
 
 // Net-held symbols (shares > 0) + display names.
 function gatherFromTransactions(transactions: any[]): Map<string, string> {
-  const net = new Map<string, { shares: number; name: string }>()
-  for (const t of transactions || []) {
-    const symbol = String(t.symbol || '').toUpperCase()
-    if (!symbol) continue
-    const e = net.get(symbol) || { shares: 0, name: '' }
-    if (!e.name && t.name) e.name = String(t.name)
-    const n = Number(t.shares) || 0
-    if (t.transaction_type === 'buy') e.shares += n
-    else if (t.transaction_type === 'sell') e.shares -= n
-    net.set(symbol, e)
-  }
+  const net = netHoldings(transactions)
   const out = new Map<string, string>()
   for (const [sym, v] of net) if (v.shares > 1e-8) out.set(sym, v.name)
   return out
@@ -167,7 +158,7 @@ serve(async (req: Request): Promise<Response> => {
     const names = new Map<string, string>()
     if (userId) {
       const [{ data: txns }, { data: wl }] = await Promise.all([
-        supabaseAdmin.from('transactions').select('symbol, name, transaction_type, shares').eq('user_id', userId),
+        supabaseAdmin.from('transactions').select('*').eq('user_id', userId),
         supabaseAdmin.from('watchlist').select('symbol, name').eq('user_id', userId).limit(40),
       ])
       for (const [sym, nm] of gatherFromTransactions(txns || [])) names.set(sym, nm)
@@ -245,10 +236,10 @@ serve(async (req: Request): Promise<Response> => {
     deduped.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.symbol.localeCompare(b.symbol)))
     const trimmed = deduped.slice(0, MAX_EVENTS)
 
-    // Best-effort "week ahead" note.
+    // Best-effort "week ahead" note. Costs money per call, so signed-in users only.
     let note: string | null = null
     const anthropicKey = Deno.env.get('ANTHROPIC_API_KEY')
-    if (anthropicKey && trimmed.length > 0) {
+    if (userId && anthropicKey && trimmed.length > 0) {
       note = await generateNote(anthropicKey, trimmed)
     }
 

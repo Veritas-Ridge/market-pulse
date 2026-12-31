@@ -9,6 +9,7 @@ import {
 , ChevronDown, ChevronRight } from 'lucide-react'
 import { treasuryService, spendingService, statementsService, budgetService } from '../lib/api'
 import { useAuth } from '../contexts/AuthContext'
+import { formatDay } from '../lib/utils'
 
 const GOV_TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -753,8 +754,9 @@ function CashFlowStatement() {
   }
 
   function AgencyDetailPanel({ agency }) {
+    const { isAnonymous } = useAuth()
     const { data, isLoading, error } = useQuery({
-      queryKey: ['agency-detail', agency.toptierCode],
+      queryKey: ['agency-detail', agency.toptierCode, isAnonymous ? 'guest' : 'auth'],
       queryFn: () => spendingService.getAgencyDetail(agency),
       enabled: !!agency.toptierCode,
       staleTime: 30 * 60 * 1000,
@@ -779,7 +781,7 @@ function CashFlowStatement() {
           <div className="card-elevated border-gold/30 animate-pulse">
             <div className="flex items-center gap-3 mb-4">
               <Sparkles className="w-5 h-5 text-gold" />
-              <span className="text-sm text-gold">Grading {agency.name}\u2026</span>
+              <span className="text-sm text-gold">{isAnonymous ? 'Loading' : 'Grading'} {agency.name}\u2026</span>
             </div>
             <div className="space-y-2">
               <div className="h-3 bg-surface-elevated rounded w-5/6" />
@@ -798,6 +800,12 @@ function CashFlowStatement() {
         )}
         {data && !isLoading && (
           <>
+            {isAnonymous ? (
+              <div className="card text-sm text-text-secondary">
+                <Link to="/login" className="text-gold hover:underline">Sign in</Link>{' '}
+                to see the AI execution grade.
+              </div>
+            ) : (
             <div className="card-elevated border-gold/20">
               <div className="flex items-start gap-4">
                 <div className="shrink-0">
@@ -814,6 +822,7 @@ function CashFlowStatement() {
                 </div>
               </div>
             </div>
+            )}
 
             {data.subAgencies && data.subAgencies.length > 0 && (
               <div>
@@ -876,7 +885,7 @@ function CashChart({ data }) {
         const x = padding + (i / (data.length - 1)) * chartW
         return (
           <text key={d.date} x={x} y={height - 5} textAnchor="middle" fontSize="8" fill="var(--color-text-muted, #5A5E66)">
-            {new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+            {formatDay(d.date, { month: 'short', day: 'numeric' })}
           </text>
         )
       })}
