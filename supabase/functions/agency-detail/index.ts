@@ -1,4 +1,5 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
+import { isTrustedCaller } from '../_shared/auth.ts'
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -75,7 +76,10 @@ serve(async (req: Request): Promise<Response> => {
   const fiscalYear = (body.fiscalYear as number) || new Date().getFullYear()
   try {
     const subAgencies = await fetchSubAgencies(toptierCode, fiscalYear)
-    const { grade, assessment } = await generateGrade(body.agencyName as string || '', body.abbreviation as string || '', body.budget as number || 0, body.obligated as number || 0, body.outlays as number || 0, subAgencies)
+    // Guests get the spending data. The Claude grade is for signed-in users.
+    const { grade, assessment } = !(await isTrustedCaller(req))
+      ? { grade: null, assessment: null }
+      : await generateGrade(String(body.agencyName || '').slice(0, 120), String(body.abbreviation || '').slice(0, 20), body.budget as number || 0, body.obligated as number || 0, body.outlays as number || 0, subAgencies)
     return new Response(JSON.stringify({ toptierCode, subAgencies, grade, assessment, fiscalYear, asOf: new Date().toISOString() }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } })
   } catch (err) {
     return new Response(JSON.stringify({ error: err instanceof Error ? err.message : 'Unknown error' }), { status: 502, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } })

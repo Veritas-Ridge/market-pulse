@@ -5,12 +5,11 @@ import { Link } from 'react-router-dom'
 import {
   Bot, Plus, Trash2, Send, Sparkles, Brain,
   MessageSquare, Loader2, AlertTriangle, Wrench,
-  ChevronDown, ChevronRight, Check, X, LogIn, Info,
+  ChevronDown, ChevronRight, Check, X, Lock,
 } from 'lucide-react'
 import { advisorService, stocksService } from '../lib/api'
 import { portfolioApi } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
-import { useAnonymousStore } from '../contexts/AnonymousStoreContext'
 import TradeProposalCard from '../components/portfolio/TradeProposalCard'
 
 const MODELS = [
@@ -50,271 +49,28 @@ function toolInputSummary(name, input) {
 
 export default function Advisor() {
   const { isAnonymous } = useAuth()
-  return isAnonymous ? <AdvisorAnonymous /> : <AdvisorAuthenticated />
+  return isAnonymous ? <AdvisorGate /> : <AdvisorAuthenticated />
 }
 
-// ============================================================
-// ANONYMOUS MODE: React state only, no DB, no sidebar
-// ============================================================
-function AdvisorAnonymous() {
-  const { watchlist, positions, transactions } = useAnonymousStore()
-  const [messages, setMessages] = useState([]) // { role, content }
-  const [modelKey, setModelKey] = useState('sonnet')
-  const [input, setInput] = useState('')
-  const [streaming, setStreaming] = useState(false)
-  const [streamBuffer, setStreamBuffer] = useState('')
-  const [streamToolEvents, setStreamToolEvents] = useState([])
-  const [proposals, setProposals] = useState([]) // { id, rationale, changes }
-  const [error, setError] = useState(null)
-  const scrollRef = useRef(null)
-  const inputRef = useRef(null)
-
-  useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-  }, [messages.length, streamBuffer, streamToolEvents.length])
-
-  const handleSend = useCallback(async () => {
-    const text = input.trim()
-    if (!text || streaming) return
-
-    setError(null)
-    setStreaming(true)
-    setStreamBuffer('')
-    setStreamToolEvents([])
-    setInput('')
-
-    const userMsg = { role: 'user', content: text }
-    setMessages((prev) => [...prev, userMsg])
-
-    const priorMessages = messages.map((m) => ({ role: m.role, content: m.content }))
-    const anonymousWatchlist = watchlist.map((w) => ({
-      symbol: w.symbol,
-      name: w.name,
-      added_price: w.added_price,
-    }))
-    const anonymousTransactions = transactions.map((t) => ({
-      symbol: t.symbol,
-      name: t.name,
-      asset_type: t.asset_type,
-      transaction_type: t.transaction_type,
-      shares: t.shares,
-      price_per_share: t.price_per_share,
-      total_amount: t.total_amount,
-      occurred_at: t.occurred_at,
-      notes: t.notes,
-    }))
-
-    let fullAssistantText = ''
-
-    try {
-      await advisorService.sendMessage({
-        userMessage: text,
-        modelKey,
-        anonymous: true,
-        anonymousWatchlist,
-        anonymousTransactions,
-        priorMessages,
-        onDelta: (chunk) => {
-          fullAssistantText += chunk
-          setStreamBuffer((prev) => prev + chunk)
-        },
-        onToolCall: (evt) => {
-          if (evt.name === 'propose_trade') {
-            setProposals((prev) => [...prev, { id: evt.id, ...evt.input }])
-            return
-          }
-          setStreamToolEvents((prev) => [...prev, { ...evt, kind: 'call' }])
-        },
-        onToolResult: (evt) => {
-          if (evt.name === 'propose_trade') return
-          setStreamToolEvents((prev) => [...prev, { ...evt, kind: 'result' }])
-        },
-        onError: (msg) => setError(msg),
-      })
-      if (fullAssistantText) {
-        setMessages((prev) => [...prev, { role: 'assistant', content: fullAssistantText }])
-      }
-      setStreamBuffer('')
-      setStreamToolEvents([])
-    } catch (err) {
-      setError(err.message || 'Send failed')
-      setStreamBuffer('')
-      setStreamToolEvents([])
-    } finally {
-      setStreaming(false)
-    }
-  }, [input, streaming, modelKey, messages, watchlist, transactions])
-
-  const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      handleSend()
-    }
-  }
-
-  const toolChips = (() => {
-    const map = new Map()
-    for (const e of streamToolEvents) {
-      const existing = map.get(e.id) || { id: e.id, name: e.name, input: e.input, status: 'running' }
-      if (e.kind === 'result') {
-        existing.status = e.status || 'ok'
-        existing.summary = e.summary
-      }
-      map.set(e.id, existing)
-    }
-    return [...map.values()]
-  })()
-
+function AdvisorGate() {
   return (
-    <div className="flex flex-col gap-4 h-[calc(100vh-180px)] min-h-[500px]">
-      {/* Ephemeral-conversation banner */}
-      <div className="card border-gold-dim bg-gold/5 py-2.5">
-        <div className="flex items-start gap-2.5">
-          <Info className="w-4 h-4 text-gold shrink-0 mt-0.5" />
-          <div className="flex-1 text-xs text-text-secondary leading-relaxed">
-            <span className="text-ivory font-medium">This conversation won't be saved.</span>
-            <span className="text-text-muted"> Refresh the page and it's gone. </span>
-            <Link to="/login" className="text-gold hover:text-gold-bright font-medium">
-              Sign in to keep your conversations →
-            </Link>
-          </div>
-        </div>
+    <div className="card-elevated text-center py-16 px-6 max-w-xl mx-auto">
+      <div className="w-12 h-12 rounded-full bg-gold/10 border border-gold-dim flex items-center justify-center mx-auto mb-4">
+        <Lock className="w-5 h-5 text-gold" />
       </div>
-
-      <section className="card-elevated flex flex-col overflow-hidden flex-1">
-        <div className="flex items-center justify-between p-3 border-b border-border">
-          <div className="flex items-center gap-2 min-w-0">
-            <Bot className="w-4 h-4 text-gold shrink-0" />
-            <h1 className="text-sm font-medium text-ivory">Market Pulse Advisor</h1>
-            <span className="text-[10px] text-text-muted ml-2">guest session</span>
-          </div>
-          <div className="flex items-center gap-1 bg-surface rounded-md border border-border p-0.5">
-            {MODELS.map((m) => (
-              <button
-                key={m.key}
-                onClick={() => setModelKey(m.key)}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] transition-colors ${modelKey === m.key ? 'bg-gold/15 text-gold-bright' : 'text-text-secondary hover:text-ivory'}`}
-                title={m.desc}
-              >
-                <m.icon className="w-3 h-3" />
-                <span>{m.label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-5">
-          {messages.length === 0 && !streamBuffer && (
-            <div className="flex flex-col items-center justify-center h-full text-center p-6">
-              <div className="w-12 h-12 rounded-full bg-gold/10 border border-gold-dim flex items-center justify-center mb-4">
-                <Sparkles className="w-5 h-5 text-gold" />
-              </div>
-              <h3 className="font-serif text-xl text-ivory mb-2">Market Pulse Advisor</h3>
-              <p className="text-sm text-text-secondary max-w-sm mb-6">
-                Portfolio-aware research with live market tools. Try a question below.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-md">
-                {[
-                  'Pull a research dossier on NVDA',
-                  "What's the 10Y yield telling us right now?",
-                  "What's in business news today that matters for markets?",
-                  'Walk me through the fiscal picture',
-                ].map((q) => (
-                  <button
-                    key={q}
-                    onClick={() => { setInput(q); inputRef.current?.focus() }}
-                    className="text-left text-xs text-text-secondary hover:text-ivory hover:bg-surface p-2.5 rounded border border-border transition-colors"
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
-              {watchlist.length === 0 && (
-                <p className="text-[11px] text-text-muted mt-6 max-w-sm">
-                  <Link to="/watchlist" className="text-gold hover:text-gold-bright">Add tickers to your session watchlist</Link> to get portfolio-aware answers.
-                </p>
-              )}
-            </div>
-          )}
-
-          {messages.map((m, i) => <MessageBubble key={i} role={m.role} content={m.content} />)}
-
-          {streaming && toolChips.length > 0 && (
-            <div className="flex gap-3">
-              <div className="shrink-0 w-7" />
-              <div className="flex flex-col gap-1.5">
-                {toolChips.map((t) => <ToolChip key={t.id} tool={t} />)}
-              </div>
-            </div>
-          )}
-
-          {streaming && streamBuffer && <MessageBubble role="assistant" content={streamBuffer} streaming />}
-
-          {streaming && !streamBuffer && toolChips.length === 0 && (
-            <div className="flex items-center gap-2 text-text-muted text-xs">
-              <Loader2 className="w-3 h-3 animate-spin text-gold" />
-              <span>Thinking...</span>
-            </div>
-          )}
-
-          {proposals.map((p) => (
-            <TradeProposalCard
-              key={p.id}
-              proposal={p}
-              positions={positions}
-              quotes={{}}
-              canApply={false}
-              onDismiss={() => setProposals((prev) => prev.filter((x) => x.id !== p.id))}
-            />
-          ))}
-
-          {error && (
-            <div className="card border-crimson/30 bg-crimson/5">
-              <div className="flex items-center gap-2 text-crimson text-sm">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="border-t border-border p-3">
-          <div className="flex items-end gap-2">
-            <textarea
-              ref={inputRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={streaming ? 'Streaming...' : 'Ask the advisor anything.'}
-              disabled={streaming}
-              rows={2}
-              className="input flex-1 resize-none text-sm"
-            />
-            <button
-              onClick={handleSend}
-              disabled={!input.trim() || streaming}
-              className="btn-primary px-4 py-2.5 shrink-0"
-            >
-              {streaming ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            </button>
-          </div>
-          <div className="flex items-center justify-between mt-2 text-[10px] text-text-muted">
-            <span>{modelKey === 'opus' ? 'Opus 4.7 -- deeper reasoning' : 'Sonnet 4.6 -- fast default'}</span>
-            <span>
-              {positions.length > 0 && `${positions.length} ${positions.length === 1 ? 'position' : 'positions'} · `}
-              {watchlist.length > 0
-                ? `${watchlist.length} ${watchlist.length === 1 ? 'ticker' : 'tickers'} watched`
-                : positions.length === 0 ? 'No portfolio context' : ''}
-            </span>
-          </div>
-        </div>
-      </section>
+      <h1 className="font-serif text-xl text-ivory mb-2">Market Pulse Advisor</h1>
+      <p className="text-sm text-text-secondary leading-relaxed mb-6">
+        Portfolio-aware research with live market tools. Your conversations are saved to your account.
+      </p>
+      <Link to="/login" className="btn-primary inline-flex items-center gap-2">
+        Sign in to use the Advisor
+      </Link>
     </div>
   )
 }
 
 // ============================================================
-// AUTHENTICATED MODE: full sidebar + DB persistence (original 7B)
+// Full sidebar + DB persistence
 // ============================================================
 function AdvisorAuthenticated() {
   const queryClient = useQueryClient()
@@ -486,7 +242,6 @@ function AdvisorAuthenticated() {
         conversationId: activeId,
         userMessage: text,
         modelKey,
-        anonymous: false,
         onMeta: ({ conversationId }) => {
           if (!activeId && conversationId) {
             setActiveId(conversationId)

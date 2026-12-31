@@ -28,7 +28,7 @@ export default function GuestRibbon() {
           <span>
             You're exploring as a guest.
             <Link to="/login" className="ml-1.5 text-gold hover:text-gold-bright font-medium inline-flex items-center gap-1">
-              Sign in to save your watchlist, research, and conversations
+              Sign in for the Advisor, AI research, and your watchlist
               <ArrowRight className="w-3 h-3" />
             </Link>
           </span>

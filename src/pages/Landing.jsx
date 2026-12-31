@@ -55,11 +55,11 @@ export default function Landing() {
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link to="/login" className="btn-ghost">
-                Sign in to save
+                Sign in
               </Link>
             </div>
             <p className="text-xs text-text-muted mt-4">
-              Free to explore. Sign in to save your watchlist, research, and advisor conversations.
+              Market data and news are free to explore. Sign in for the Advisor, AI research, and your watchlist.
             </p>
           </div>
 
@@ -147,7 +147,7 @@ export default function Landing() {
             </div>
             <h2 className="font-serif text-3xl text-ivory mb-4">Sign in to make it yours.</h2>
             <p className="text-text-secondary leading-relaxed mb-6">
-              Everything on Market Pulse is readable as a guest. Signing in unlocks persistence &mdash; your research, your positions, your conversations with the Advisor, all available across sessions and devices.
+              Market data, fiscal data, and news are open to guests. Signing in unlocks the Advisor and AI research, and keeps your positions and conversations across sessions and devices.
             </p>
             <Link to="/login" className="btn-primary inline-flex items-center gap-2">
               Create an account

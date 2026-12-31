@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts"
+import { signInRequired } from "../_shared/auth.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0"
 
 const corsHeaders = {
@@ -399,7 +400,7 @@ TAX-AWARE SELLING: get_portfolio returns per-position lot detail (buy date, cost
 - average_cost: required for mutual_fund; rarely the right call for stocks/ETFs with dispersed cost bases
 When one method produces materially different tax outcomes than another (e.g. HIFO realizes a loss while FIFO realizes a gain), say so in the rationale and set lotMethod explicitly. If a short-term lot is within weeks of crossing one year, mention it rather than proposing an immediate sale.
 
-RETURN PROJECTIONS: get_portfolio also returns a `projections` block with 10th/50th/90th percentile outcomes at 1, 5, 10, 20, and 30 years, derived from value-weighted asset-class historical averages (stocks 10/18, ETFs 9/15, mutual funds 8/12 mu/sigma annualized). When the user asks "am I on track" or "what's this worth in 10 years" kinds of questions, cite these percentiles. ALWAYS frame them as illustrative ranges, not forecasts -- "the median path gets you to X, with a 10-to-90 range of Y to Z" is the right pattern. Never say "you will have" about a projected value. The model ignores contributions, taxes, sequence-of-returns risk, and correlation; surface those caveats when the user is making a consequential decision based on the numbers.
+RETURN PROJECTIONS: get_portfolio also returns a 'projections' block with 10th/50th/90th percentile outcomes at 1, 5, 10, 20, and 30 years, derived from value-weighted asset-class historical averages (stocks 10/18, ETFs 9/15, mutual funds 8/12 mu/sigma annualized). When the user asks "am I on track" or "what's this worth in 10 years" kinds of questions, cite these percentiles. ALWAYS frame them as illustrative ranges, not forecasts -- "the median path gets you to X, with a 10-to-90 range of Y to Z" is the right pattern. Never say "you will have" about a projected value. The model ignores contributions, taxes, sequence-of-returns risk, and correlation; surface those caveats when the user is making a consequential decision based on the numbers.
 
 DIVIDEND ANALYSIS: when the user asks about income, yield, dividend growth, or compares dividend stocks, call get_dividend_history(symbol) for the relevant ticker(s). The response gives latest amount + ex-date, frequency (annual/semi/quarterly/monthly), annualized amount, 5-year CAGR of the cash payment, and the last 20 events. Compute yields against current price (yield on value) or cost basis (yield on cost) when the user owns the position. Frame "forward annual" as based on the latest payment annualized, not a guarantee -- a special dividend or recent cut can skew this. If the latest payment is older than expected (e.g. 6+ months for a quarterly payer), call out that the company may have skipped or stopped. The endpoint covers cash dividends only; capital-gains distributions for mutual funds are not represented.
 
@@ -541,9 +542,7 @@ async function executeTool(
   toolName: string,
   toolInput: any,
   supabaseAdmin: any,
-  userId: string | null,
-  anonymousWatchlist: any[] | null,
-  anonymousTransactions: any[] | null,
+  userId: string,
 ): Promise<string> {
   try {
     switch (toolName) {
@@ -595,25 +594,6 @@ async function executeTool(
         return JSON.stringify({ category, articles })
       }
       case "get_user_watchlist": {
-        // Anonymous path: return the passed watchlist enriched with live quotes
-        if (!userId) {
-          if (!anonymousWatchlist || anonymousWatchlist.length === 0) {
-            return JSON.stringify({ watchlist: [], message: "Anonymous session watchlist is empty" })
-          }
-          const symbols = anonymousWatchlist.map((w) => w.symbol)
-          const quotesResult = await callInternalFunction("stock-quote", { symbols })
-          const quotes = quotesResult?.quotes || {}
-          const enriched = anonymousWatchlist.map((w) => {
-            const q = quotes[w.symbol] || null
-            return {
-              symbol: w.symbol, name: w.name,
-              addedPrice: w.added_price ?? w.addedPrice ?? null,
-              currentPrice: q?.price ?? null, dayChangePercent: q?.changePercent ?? null,
-            }
-          })
-          return JSON.stringify({ watchlist: enriched, anonymous: true })
-        }
-        // Authenticated path: read from DB
         const { data: wl } = await supabaseAdmin
           .from("watchlist")
           .select("symbol, name, exchange, added_price, alert_price, created_at")
@@ -636,17 +616,12 @@ async function executeTool(
         return JSON.stringify({ watchlist: enriched })
       }
       case "get_portfolio": {
-        // Compute current positions from transaction history (authed DB or anon session).
-        let txns: Txn[] = []
-        if (userId) {
-          const { data } = await supabaseAdmin
-            .from("transactions")
-            .select("*") // not a column list: split_ratio may not be migrated yet
-            .eq("user_id", userId)
-          txns = data || []
-        } else if (anonymousTransactions && anonymousTransactions.length > 0) {
-          txns = anonymousTransactions
-        }
+        // Compute current positions from transaction history.
+        const { data: txnRows } = await supabaseAdmin
+          .from("transactions")
+          .select("*") // not a column list: split_ratio may not be migrated yet
+          .eq("user_id", userId)
+        const txns: Txn[] = txnRows || []
 
         // Realized totals cover closed positions too; everything else is open only.
         const allPositions = computePositionsFromTransactions(txns, { includeClosed: true })
@@ -667,10 +642,7 @@ async function executeTool(
             closedPositions,
             realizedShortTerm: cents(realizedShortTerm),
             realizedLongTerm: cents(realizedLongTerm),
-            message: userId
-              ? "No open positions. Any past gains are in closedPositions."
-              : "No portfolio in this guest session",
-            anonymous: !userId,
+            message: "No open positions. Any past gains are in closedPositions.",
           })
         }
 
@@ -846,7 +818,6 @@ async function executeTool(
               p90: round2(pt.p90),
             })),
           },
-          anonymous: !userId,
         })
       }
       case "propose_trade": {
@@ -905,50 +876,12 @@ function formatCurrency(n: number | null | undefined): string {
 
 async function buildPortfolioSnapshot(
   supabaseAdmin: any,
-  userId: string | null,
-  anonymousWatchlist: any[] | null,
-  anonymousTransactions: any[] | null,
+  userId: string,
 ): Promise<string> {
   const parts: string[] = []
   const today = new Date().toISOString().slice(0, 10)
   parts.push(`TODAY: ${today}`)
 
-  // Anonymous user: use watchlist passed in body, no bench
-  if (!userId) {
-    parts.push("")
-    parts.push("SESSION TYPE: anonymous (guest user, not signed in)")
-    parts.push("")
-    if (anonymousWatchlist && anonymousWatchlist.length > 0) {
-      parts.push(`SESSION WATCHLIST (${anonymousWatchlist.length} tickers, not saved):`)
-      for (const w of anonymousWatchlist) {
-        const price = w.added_price ?? w.addedPrice
-        const addedAt = price ? ` added at ${formatCurrency(Number(price))}` : ""
-        parts.push(`- ${w.symbol}${w.name ? ` (${w.name})` : ""}${addedAt}`)
-      }
-    } else {
-      parts.push("SESSION WATCHLIST: empty (user has not added any tickers yet)")
-    }
-    const anonPositions = anonymousTransactions && anonymousTransactions.length > 0
-      ? computePositionsFromTransactions(anonymousTransactions)
-      : []
-    if (anonPositions.length > 0) {
-      let totalCost = 0
-      for (const p of anonPositions) {
-        totalCost += Number(p.shares) * Number(p.cost_basis_per_share)
-      }
-      parts.push("")
-      parts.push(`SESSION PORTFOLIO (${anonPositions.length} positions, $${totalCost.toFixed(0)} cost basis, not saved -- call get_portfolio for live values):`)
-      for (const p of anonPositions) {
-        const typeLabel = p.asset_type === 'mutual_fund' ? 'mutual fund' : p.asset_type
-        parts.push(`- ${p.symbol}${p.name ? ` (${p.name})` : ""}: ${Number(p.shares)} shares @ $${Number(p.cost_basis_per_share).toFixed(2)} (${typeLabel})`)
-      }
-    }
-    parts.push("")
-    parts.push("NOTE: Guest user has no saved research bench. Session data above disappears on refresh.")
-    return parts.join("\n")
-  }
-
-  // Authenticated path
   // Investment Rules surface first -- they're policy that shapes every other answer.
   try {
     const { data: rules } = await supabaseAdmin
@@ -1037,33 +970,22 @@ serve(async (req) => {
   try {
     const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY)
 
-    // Dual-mode auth: if token present, resolve user; if absent, treat as anonymous
-    const authHeader = req.headers.get("Authorization") || ""
-    const token = authHeader.replace(/^Bearer\s+/i, "")
-
-    let userId: string | null = null
-    if (token) {
-      const { data: userData, error: userErr } = await supabaseAdmin.auth.getUser(token)
-      if (!userErr && userData.user) {
-        userId = userData.user.id
-      }
-      // If token present but invalid, we still fall through to anonymous mode.
-      // This is permissive by design: expired tokens degrade gracefully.
-    }
+    // Every message costs money, so a signed-in user is required.
+    const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "")
+    if (!token) return signInRequired(corsHeaders)
+    const { data: userData, error: userErr } = await supabaseAdmin.auth.getUser(token)
+    if (userErr || !userData?.user) return signInRequired(corsHeaders)
+    const userId: string = userData.user.id
 
     const body = await req.json()
     const {
       conversationId: incomingConvId,
       userMessage,
       modelKey = "sonnet",
-      anonymousContext,
-      priorMessages,
     } = body as {
       conversationId?: string
       userMessage: string
       modelKey?: "sonnet" | "opus" | "haiku"
-      anonymousContext?: { watchlist?: any[]; transactions?: any[] }
-      priorMessages?: Array<{ role: string; content: string }>
     }
 
     if (!userMessage || !userMessage.trim()) {
@@ -1071,46 +993,42 @@ serve(async (req) => {
     }
 
     const modelId = MODEL_IDS[modelKey] || MODEL_IDS.sonnet
-    const anonymousWatchlist = anonymousContext?.watchlist || null
-    const anonymousTransactions = anonymousContext?.transactions || null
 
-    // Conversation handling: authenticated writes to DB, anonymous works in memory
     let conversationId = incomingConvId
-    if (userId) {
-      if (!conversationId) {
-        const { data: newConv, error: convErr } = await supabaseAdmin
-          .from("advisor_conversations")
-          .insert({ user_id: userId, title: userMessage.slice(0, 60), model: modelKey })
-          .select().single()
-        if (convErr) throw convErr
-        conversationId = newConv.id
+    if (conversationId) {
+      // The admin client bypasses row security, so check the owner here.
+      const { data: owned, error: ownErr } = await supabaseAdmin
+        .from("advisor_conversations")
+        .select("id")
+        .eq("id", conversationId)
+        .eq("user_id", userId)
+        .maybeSingle()
+      if (ownErr || !owned) {
+        return new Response(JSON.stringify({ error: "Conversation not found" }), { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } })
       }
-      await supabaseAdmin.from("advisor_messages").insert({
-        conversation_id: conversationId, user_id: userId, role: "user", content: userMessage,
-      })
-    }
-
-    // Build message history
-    let claudeMessages: any[] = []
-    if (userId) {
-      const { data: history } = await supabaseAdmin
-        .from("advisor_messages")
-        .select("role, content")
-        .eq("conversation_id", conversationId)
-        .order("created_at", { ascending: true }).limit(40)
-      claudeMessages = (history || [])
-        .filter((m: any) => m.role === "user" || m.role === "assistant")
-        .map((m: any) => ({ role: m.role, content: m.content }))
     } else {
-      // Anonymous: accept prior messages from client (session state) + the new user message
-      claudeMessages = (priorMessages || [])
-        .filter((m) => m.role === "user" || m.role === "assistant")
-        .slice(-20)
-        .map((m) => ({ role: m.role, content: m.content }))
-      claudeMessages.push({ role: "user", content: userMessage })
+      const { data: newConv, error: convErr } = await supabaseAdmin
+        .from("advisor_conversations")
+        .insert({ user_id: userId, title: userMessage.slice(0, 60), model: modelKey })
+        .select().single()
+      if (convErr) throw convErr
+      conversationId = newConv.id
     }
+    await supabaseAdmin.from("advisor_messages").insert({
+      conversation_id: conversationId, user_id: userId, role: "user", content: userMessage,
+    })
 
-    const snapshot = await buildPortfolioSnapshot(supabaseAdmin, userId, anonymousWatchlist, anonymousTransactions)
+    const { data: history } = await supabaseAdmin
+      .from("advisor_messages")
+      .select("role, content")
+      .eq("conversation_id", conversationId)
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true }).limit(40)
+    const claudeMessages: any[] = (history || [])
+      .filter((m: any) => m.role === "user" || m.role === "assistant")
+      .map((m: any) => ({ role: m.role, content: m.content }))
+
+    const snapshot = await buildPortfolioSnapshot(supabaseAdmin, userId)
     const systemPrompt = `${SYSTEM_PROMPT_BASE}\n\n=== PORTFOLIO CONTEXT ===\n${snapshot}\n=== END CONTEXT ===`
 
     const anthropicKey = Deno.env.get("ANTHROPIC_API_KEY")
@@ -1124,7 +1042,7 @@ serve(async (req) => {
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
         }
 
-        emit("meta", { conversationId: conversationId || null, anonymous: !userId })
+        emit("meta", { conversationId })
 
         let finalAssistantText = ""
         let totalInputTokens = 0
@@ -1234,7 +1152,7 @@ serve(async (req) => {
                 continue
               }
               emit("tool_call", { id: tu.id, name: tu.name, input: tu.input, status: "running" })
-              const resultStr = await executeTool(tu.name, tu.input, supabaseAdmin, userId, anonymousWatchlist, anonymousTransactions)
+              const resultStr = await executeTool(tu.name, tu.input, supabaseAdmin, userId)
               let resultParsed: any = null
               try { resultParsed = JSON.parse(resultStr) } catch { resultParsed = { raw: resultStr } }
               const isErr = resultParsed?.error != null
@@ -1250,8 +1168,7 @@ serve(async (req) => {
           emit("error", { error: String((err as Error).message || err) })
         }
 
-        // Persist only for authenticated users
-        if (userId && finalAssistantText) {
+        if (finalAssistantText) {
           await supabaseAdmin.from("advisor_messages").insert({
             conversation_id: conversationId, user_id: userId, role: "assistant",
             content: finalAssistantText, model: modelKey,
@@ -1259,7 +1176,7 @@ serve(async (req) => {
           })
         }
 
-        emit("done", { ok: true, toolCalls: toolCallsLog.length, anonymous: !userId })
+        emit("done", { ok: true, toolCalls: toolCallsLog.length })
         controller.close()
       },
     })
@@ -1301,7 +1218,7 @@ function summarizeToolResult(toolName: string, result: any): string {
     case "search_news": return `${(result.articles || []).length} ${result.category || ""} articles`
     case "get_user_watchlist": {
       const n = (result.watchlist || []).length
-      return result.anonymous ? `${n} session positions` : `${n} positions`
+      return `${n} positions`
     }
     case "get_portfolio": {
       const n = result.totalPositions ?? 0

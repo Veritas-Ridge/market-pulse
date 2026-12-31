@@ -21,14 +21,8 @@ export default function Dashboard() {
   const [activeTab, setActiveTab] = useState('all')
   const { profile } = useAuth()
   const { isAnonymous } = useAuth()
-  const { state: anonState, watchlist: anonWatchlist, transactions: anonTransactions } = useAnonymousStore()
+  const { state: anonState } = useAnonymousStore()
   const state = isAnonymous ? anonState : (profile?.state || 'Arizona')
-
-  // Guests have no server-side portfolio -- hand the curator their session
-  // watchlist + transactions so it has something to anchor relevance on.
-  const anonymousContext = isAnonymous
-    ? { watchlist: anonWatchlist, transactions: anonTransactions }
-    : null
 
   const {
     data: news,
@@ -37,14 +31,13 @@ export default function Dashboard() {
     refetch,
     error,
   } = useQuery({
-    // Re-curate when the guest's session portfolio changes; authed users are
-    // read server-side, so state + a manual refresh is enough.
+    // Guests get the plain feed; signed-in users get it scored to their book.
     queryKey: [
       'news-curated',
       state,
-      isAnonymous ? `anon:${anonWatchlist.length}:${anonTransactions.length}` : 'auth',
+      isAnonymous ? 'guest' : 'auth',
     ],
-    queryFn: () => newsService.fetchCurated({ state, anonymousContext }),
+    queryFn: () => newsService.fetchCurated({ state }),
     staleTime: 10 * 60 * 1000,
     gcTime: 60 * 60 * 1000,
     refetchOnWindowFocus: false,

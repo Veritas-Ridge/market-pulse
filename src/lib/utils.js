@@ -112,3 +112,18 @@ export function calculatePortfolioMetrics(holdings) {
 export function cn(...classes) {
   return classes.filter(Boolean).join(' ')
 }
+
+// Format a date-only value such as "2026-12-31". new Date() reads those as UTC
+// midnight, which shows the day before anywhere west of Greenwich.
+export function formatDay(day, options = { year: 'numeric', month: 'short', day: 'numeric' }) {
+  if (!day) return '--'
+  return new Date(`${String(day).slice(0, 10)}T00:00:00Z`)
+    .toLocaleDateString('en-US', { ...options, timeZone: 'UTC' })
+}
+
+// Today on the user's calendar as YYYY-MM-DD. toISOString() gives the UTC day,
+// which is already tomorrow after 5pm in Arizona.
+export function localToday(now = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}

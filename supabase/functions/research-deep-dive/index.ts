@@ -15,6 +15,8 @@
 // Response: { symbol, company, quote, history, dividends, macro, dossier, ... }
 
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
+import { signInRequired } from '../_shared/auth.ts'
+import { netHoldings } from '../_shared/holdings.ts'
 import { fetchDailyQuote } from '../_shared/quote.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0'
 
@@ -91,13 +93,7 @@ async function callInternalFunction(fnName: string, body: any): Promise<any> {
 
 // Whether the user currently holds `symbol` (net shares > 0).
 function holdsSymbol(transactions: any[], symbol: string): { held: boolean; shares: number } {
-  let shares = 0
-  for (const t of transactions || []) {
-    if (String(t.symbol || '').toUpperCase() !== symbol) continue
-    const n = Number(t.shares) || 0
-    if (t.transaction_type === 'buy') shares += n
-    else if (t.transaction_type === 'sell') shares -= n
-  }
+  const shares = netHoldings(transactions).get(symbol)?.shares || 0
   return { held: shares > 1e-8, shares: Math.round(shares * 1e6) / 1e6 }
 }
 
@@ -177,6 +173,13 @@ serve(async (req: Request): Promise<Response> => {
     })
   }
 
+  const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY)
+  const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')
+  if (!token) return signInRequired(CORS_HEADERS)
+  const { data: userData, error: userErr } = await supabaseAdmin.auth.getUser(token)
+  if (userErr || !userData?.user) return signInRequired(CORS_HEADERS)
+  const userId = userData.user.id
+
   const polygonKey = Deno.env.get('MASSIVE_API_KEY')
   const claudeKey = Deno.env.get('ANTHROPIC_API_KEY')
   if (!polygonKey || !claudeKey) {
@@ -198,18 +201,6 @@ serve(async (req: Request): Promise<Response> => {
     return new Response(JSON.stringify({ error: 'symbol is required' }), {
       status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
     })
-  }
-
-  const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY)
-
-  // Optional auth -> personalize the fit verdict.
-  let userId: string | null = null
-  const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')
-  if (token) {
-    try {
-      const { data } = await supabaseAdmin.auth.getUser(token)
-      if (data?.user) userId = data.user.id
-    } catch (_) { /* anonymous */ }
   }
 
   try {
@@ -236,35 +227,32 @@ serve(async (req: Request): Promise<Response> => {
       : []
 
     // Build the personalization block.
-    let fitContext = 'USER CONTEXT: anonymous visitor -- give a general fit read for a dividend/conservative-growth portfolio.'
-    if (userId) {
-      const lines: string[] = []
-      try {
-        const { data: rules } = await supabaseAdmin
-          .from('investment_rules')
-          .select('goal, time_horizon, risk_tolerance, income_need, account_type, exclusions, onboarding_status')
-          .eq('user_id', userId)
-          .maybeSingle()
-        if (rules?.onboarding_status === 'completed') {
-          if (rules.goal) lines.push(`goal=${rules.goal}`)
-          if (rules.time_horizon) lines.push(`horizon=${rules.time_horizon}`)
-          if (rules.risk_tolerance) lines.push(`risk=${rules.risk_tolerance}`)
-          if (rules.income_need) lines.push(`income_need=${rules.income_need}`)
-          if (rules.account_type) lines.push(`account=${rules.account_type}`)
-          if (rules.exclusions) lines.push(`avoids="${String(rules.exclusions).slice(0, 200)}"`)
-        }
-      } catch (_) { /* silent */ }
-      let holding = ''
-      try {
-        const { data: txns } = await supabaseAdmin
-          .from('transactions')
-          .select('symbol, transaction_type, shares')
-          .eq('user_id', userId)
-        const h = holdsSymbol(txns || [], symbol)
-        holding = h.held ? `Already HOLDS ${symbol} (${h.shares} shares).` : `Does NOT currently hold ${symbol}.`
-      } catch (_) { /* silent */ }
-      fitContext = `USER CONTEXT (tailor fitVerdict to this):\nInvestment rules: ${lines.join(', ') || 'not set'}\n${holding}`
-    }
+    const lines: string[] = []
+    try {
+      const { data: rules } = await supabaseAdmin
+        .from('investment_rules')
+        .select('goal, time_horizon, risk_tolerance, income_need, account_type, exclusions, onboarding_status')
+        .eq('user_id', userId)
+        .maybeSingle()
+      if (rules?.onboarding_status === 'completed') {
+        if (rules.goal) lines.push(`goal=${rules.goal}`)
+        if (rules.time_horizon) lines.push(`horizon=${rules.time_horizon}`)
+        if (rules.risk_tolerance) lines.push(`risk=${rules.risk_tolerance}`)
+        if (rules.income_need) lines.push(`income_need=${rules.income_need}`)
+        if (rules.account_type) lines.push(`account=${rules.account_type}`)
+        if (rules.exclusions) lines.push(`avoids="${String(rules.exclusions).slice(0, 200)}"`)
+      }
+    } catch (_) { /* silent */ }
+    let holding = ''
+    try {
+      const { data: txns } = await supabaseAdmin
+        .from('transactions')
+        .select('*')
+        .eq('user_id', userId)
+      const h = holdsSymbol(txns || [], symbol)
+      holding = h.held ? `Already HOLDS ${symbol} (${h.shares} shares).` : `Does NOT currently hold ${symbol}.`
+    } catch (_) { /* silent */ }
+    const fitContext = `USER CONTEXT (tailor fitVerdict to this):\nInvestment rules: ${lines.join(', ') || 'not set'}\n${holding}`
 
     const prompt = buildPrompt({ symbol, company, quote, history, dividends, macroLines, fitContext })
 
@@ -311,7 +299,7 @@ serve(async (req: Request): Promise<Response> => {
       dividends,
       macro: macroLines,
       dossier,
-      personalized: Boolean(userId),
+      personalized: true,
       generatedAt: new Date().toISOString(),
       model: MODEL,
     }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } })

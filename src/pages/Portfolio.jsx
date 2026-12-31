@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { stocksService, metadataService, dividendsService } from '../lib/api'
 import { portfolioApi } from '../lib/supabase'
+import { formatDay } from '../lib/utils'
 import AllocationBreakdown from '../components/portfolio/AllocationBreakdown'
 import AddPositionModal from '../components/portfolio/AddPositionModal'
 import ProjectionsPanel from '../components/portfolio/ProjectionsPanel'
@@ -108,12 +109,6 @@ export default function Portfolio() {
     if (!Number.isFinite(num)) return '--'
     return num.toLocaleString('en-US', { maximumFractionDigits: 4 })
   }
-  function formatDay(d) {
-    // Date-only string: pin to UTC so it doesn't slip back a day.
-    return new Date(`${d.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', {
-      month: 'short', day: 'numeric', timeZone: 'UTC',
-    })
-  }
   function formatPercent(n) {
     if (n == null) return '--'
     const sign = n >= 0 ? '+' : ''
@@ -192,7 +187,7 @@ export default function Portfolio() {
             )}
             {aggregates.priceDate && (
               <span className="ml-2 text-text-muted">
-                · Prices as of {formatDay(aggregates.priceDate)}
+                · Prices as of {formatDay(aggregates.priceDate, { month: 'short', day: 'numeric' })}
               </span>
             )}
           </p>

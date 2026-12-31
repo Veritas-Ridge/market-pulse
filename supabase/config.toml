@@ -119,3 +119,16 @@ entrypoint = "./functions/treasury-statements/index.ts"
 # Specifies static files to be bundled with the function. Supports glob patterns.
 # For example, if you want to serve static HTML pages in your function:
 # static_files = [ "./functions/treasury-statements/*.html" ]
+
+# Both check the caller in code. Without these entries a CLI deploy would
+# switch them to gateway JWT checks, which is not how they run today.
+[functions.advisor-chat]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/advisor-chat/index.ts"
+
+[functions.agency-detail]
+enabled = true
+verify_jwt = false
+import_map = "./functions/agency-detail/deno.json"
+entrypoint = "./functions/agency-detail/index.ts"

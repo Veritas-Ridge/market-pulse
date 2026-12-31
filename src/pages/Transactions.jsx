@@ -6,6 +6,7 @@ import {
   Receipt, TrendingUp, TrendingDown, Coins, Search, Split as SplitIcon,
 } from 'lucide-react'
 import { transactionsApi } from '../lib/supabase'
+import { formatDay, localToday } from '../lib/utils'
 
 const TRANSACTION_TYPES = [
   { value: 'buy', label: 'Buy', icon: TrendingUp, color: 'text-positive' },
@@ -49,7 +50,7 @@ const EMPTY_FORM = {
   shares: '',
   pricePerShare: '',
   totalAmount: '',
-  occurredAt: new Date().toISOString().slice(0, 10),
+  occurredAt: '',
   lotMethod: '',
   notes: '',
   drip: false,
@@ -72,11 +73,6 @@ function formatRatio(r) {
   const show = (v) => v.toLocaleString('en-US', { maximumFractionDigits: 4 })
   return n >= 1 ? `${show(n)} for 1` : `1 for ${show(1 / n)}`
 }
-function formatDate(d) {
-  if (!d) return '--'
-  return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
-}
-
 export default function Transactions() {
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -162,7 +158,7 @@ export default function Transactions() {
 
   function openAddForm() {
     setEditingId(null)
-    setForm({ ...EMPTY_FORM, symbol: symbolFilter || '' })
+    setForm({ ...EMPTY_FORM, symbol: symbolFilter || '', occurredAt: localToday() })
     setFormError('')
     setFormMode('add')
   }
@@ -177,7 +173,7 @@ export default function Transactions() {
       shares: txn.shares != null ? String(txn.shares) : '',
       pricePerShare: txn.price_per_share != null ? String(txn.price_per_share) : '',
       totalAmount: txn.total_amount != null ? String(txn.total_amount) : '',
-      occurredAt: txn.occurred_at || new Date().toISOString().slice(0, 10),
+      occurredAt: txn.occurred_at || localToday(),
       lotMethod: txn.lot_method || '',
       notes: txn.notes || '',
       splitTo: txn.split_ratio != null ? String(txn.split_ratio) : '',
@@ -251,6 +247,12 @@ export default function Transactions() {
     }
 
     if (formMode === 'edit' && editingId) {
+      // Only send the lot method when it was changed. Old sells with none on
+      // record use average cost, and an unrelated edit shouldn't alter that.
+      const original = transactions.find((t) => t.id === editingId)
+      const lotMethodPatch = form.type === 'sell' && form.lotMethod !== (original?.lot_method || '')
+        ? { lotMethod: form.lotMethod || null }
+        : {}
       // Update surface takes a patch; map flat fields to the API shape.
       updateMutation.mutate({
         id: editingId,
@@ -262,6 +264,7 @@ export default function Transactions() {
           occurredAt: base.occurredAt,
           notes: base.notes,
           splitRatio: base.splitRatio,
+          ...lotMethodPatch,
         },
       })
     } else if (form.type === 'dividend' && form.drip) {
@@ -433,7 +436,7 @@ export default function Transactions() {
               >
                 <div className="sm:col-span-2">
                   <div className="text-sm text-ivory font-mono">
-                    {formatDate(t.occurred_at)}
+                    {formatDay(t.occurred_at)}
                   </div>
                   {t.source && t.source !== 'manual' && t.source !== 'drip' && (
                     <div className="text-[10px] text-text-muted">{t.source}</div>
@@ -779,7 +782,9 @@ function TransactionForm({ form, setForm, mode, pending, error, onSave, onCancel
             className="input w-full"
           >
             {LOT_METHODS.map((m) => (
-              <option key={m.value} value={m.value}>{m.label}</option>
+              <option key={m.value} value={m.value}>
+                {m.value === '' && mode === 'edit' ? 'None recorded (average cost)' : m.label}
+              </option>
             ))}
           </select>
           <div className="text-[10px] text-text-muted mt-1">
@@ -798,7 +803,7 @@ function TransactionForm({ form, setForm, mode, pending, error, onSave, onCancel
             type="date"
             value={form.occurredAt}
             onChange={(e) => updateField('occurredAt', e.target.value)}
-            max={new Date().toISOString().slice(0, 10)}
+            max={localToday()}
             className="input w-full font-mono"
           />
         </div>

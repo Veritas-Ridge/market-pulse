@@ -1,3 +1,4 @@
+import { formatDay } from '../../lib/utils'
 /**
  * Simple SVG price chart used by both the Research dossier and the
  * inline bench expansion. Takes an array of {date, close} points; line
@@ -44,7 +45,7 @@ export default function PriceChart({ data }) {
         const x = padding + (i / (data.length - 1)) * chartW
         return (
           <text key={d.date} x={x} y={height - 5} textAnchor="middle" fontSize="9" fill="var(--color-text-muted, #5A5E66)">
-            {new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+            {formatDay(d.date, { month: 'short', day: 'numeric' })}
           </text>
         )
       })}
