@@ -15,6 +15,7 @@
 // Response: { symbol, company, quote, history, dividends, macro, dossier, ... }
 
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
+import { fetchDailyQuote } from '../_shared/quote.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0'
 
 const CORS_HEADERS = {
@@ -45,25 +46,6 @@ async function fetchCompany(apiKey: string, symbol: string) {
       homepageUrl: r.homepage_url || null,
       totalEmployees: r.total_employees || null,
       listDate: r.list_date || null,
-    }
-  } catch {
-    return null
-  }
-}
-
-// --- Polygon: previous close ---
-async function fetchQuote(apiKey: string, symbol: string) {
-  try {
-    const res = await fetch(`https://api.polygon.io/v2/aggs/ticker/${symbol}/prev?adjusted=true&apiKey=${apiKey}`)
-    if (!res.ok) return null
-    const data = await res.json()
-    if (!data.results || data.results.length === 0) return null
-    const r = data.results[0]
-    const change = r.c - r.o
-    return {
-      price: r.c, open: r.o, high: r.h, low: r.l, volume: r.v,
-      change: Math.round(change * 100) / 100,
-      changePercent: r.o > 0 ? Math.round((change / r.o) * 10000) / 100 : 0,
     }
   } catch {
     return null
@@ -151,7 +133,7 @@ function buildPrompt(opts: {
     ? `Name: ${company.name}\nSector: ${company.sector}\nMarket cap: ${company.marketCap ? '$' + (Number(company.marketCap) / 1e9).toFixed(1) + 'B' : 'unknown'}\nEmployees: ${company.totalEmployees || 'unknown'}\nDescription: ${String(company.description || '').slice(0, 800)}`
     : `${symbol} (no company detail available)`
   const quoteInfo = quote
-    ? `Price $${quote.price}, day ${quote.changePercent}%, range $${quote.low}-$${quote.high}`
+    ? `Price $${quote.price}, day ${quote.changePercent ?? 'n/a'}%, range $${quote.low}-$${quote.high}`
     : 'quote unavailable'
   const histInfo = history.length
     ? `30-day range $${Math.min(...history.map((h) => h.close)).toFixed(2)}-$${Math.max(...history.map((h) => h.close)).toFixed(2)} over ${history.length} sessions`
@@ -234,7 +216,7 @@ serve(async (req: Request): Promise<Response> => {
     // Fan out across data sources in parallel.
     const [company, quote, history, divResult, macroResult] = await Promise.all([
       fetchCompany(polygonKey, symbol),
-      fetchQuote(polygonKey, symbol),
+      fetchDailyQuote(polygonKey, symbol),
       fetchHistory(polygonKey, symbol),
       callInternalFunction('dividend-history', { symbols: [symbol] }),
       callInternalFunction('market-overview', {}),

@@ -23,6 +23,7 @@ const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
 // adding new transaction types or lot methods.
 const CLOSED_EPSILON = 1e-8
 const LONG_TERM_DAYS = 365
+const OVERSELL_TOLERANCE = 1e-6
 
 interface Txn {
   symbol: string
@@ -35,6 +36,7 @@ interface Txn {
   occurred_at: string
   notes?: string | null
   lot_method?: string | null
+  split_ratio?: number | string | null
   created_at?: string | null
   id?: string | null
 }
@@ -69,6 +71,8 @@ interface DerivedPosition {
   realized_pnl_short: number
   realized_pnl_long: number
   total_dividends: number
+  closed: boolean
+  oversold_shares: number
   lots: LotDetail[]
   shares_short: number
   shares_long: number
@@ -229,7 +233,10 @@ function computeProjectionsFromEnriched(enriched: any[]): {
   return { currentValue: totalValue, mu: weightedMu, sigma: weightedSigma, points }
 }
 
-function computePositionsFromTransactions(transactions: Txn[]): DerivedPosition[] {
+function computePositionsFromTransactions(
+  transactions: Txn[],
+  { includeClosed = false }: { includeClosed?: boolean } = {},
+): DerivedPosition[] {
   if (!transactions || transactions.length === 0) return []
   const groups = new Map<string, Txn[]>()
   for (const t of transactions) {
@@ -246,6 +253,10 @@ function computePositionsFromTransactions(transactions: Txn[]): DerivedPosition[
       const da = new Date(a.occurred_at).getTime()
       const db = new Date(b.occurred_at).getTime()
       if (da !== db) return da - db
+      // A split takes effect before the open, so it applies ahead of same-day trades.
+      const sa = a.transaction_type === 'split' ? 0 : 1
+      const sb = b.transaction_type === 'split' ? 0 : 1
+      if (sa !== sb) return sa - sb
       const ca = new Date(a.created_at || a.occurred_at).getTime()
       const cb = new Date(b.created_at || b.occurred_at).getTime()
       return ca - cb
@@ -255,6 +266,7 @@ function computePositionsFromTransactions(transactions: Txn[]): DerivedPosition[
     let realizedShort = 0
     let realizedLong = 0
     let totalDividends = 0
+    let oversoldShares = 0
     let firstBuyDate: string | null = null
     let latestTouch: number | null = null
     let name: string | null = null
@@ -281,6 +293,8 @@ function computePositionsFromTransactions(transactions: Txn[]): DerivedPosition[
         const sellShares = Number(t.shares) || 0
         const sellPrice = Number(t.price_per_share) || 0
         if (sellShares <= 0) continue
+        const available = openLots.reduce((s, l) => s + l.shares, 0)
+        if (sellShares - available > OVERSELL_TOLERANCE) oversoldShares += sellShares - available
         const [_, assetType] = key.split(':')
         const method = resolveLotMethod(t, assetType)
         let rs = 0, rl = 0
@@ -297,11 +311,20 @@ function computePositionsFromTransactions(transactions: Txn[]): DerivedPosition[
         realizedLong += rl
       } else if (t.transaction_type === 'dividend') {
         totalDividends += Number(t.total_amount) || 0
+      } else if (t.transaction_type === 'split') {
+        // Total cost and holding period carry over; only the per-share view changes.
+        const ratio = Number(t.split_ratio) || 0
+        if (ratio <= 0) continue
+        for (const lot of openLots) {
+          lot.shares *= ratio
+          lot.costBasis /= ratio
+        }
       }
     }
 
     const totalShares = openLots.reduce((s, l) => s + l.shares, 0)
-    if (totalShares <= CLOSED_EPSILON) continue
+    const closed = totalShares <= CLOSED_EPSILON
+    if (closed && !includeClosed) continue
 
     const totalCost = openLots.reduce((s, l) => s + l.shares * l.costBasis, 0)
     const avgCost = totalShares > 0 ? totalCost / totalShares : 0
@@ -345,6 +368,8 @@ function computePositionsFromTransactions(transactions: Txn[]): DerivedPosition[
       realized_pnl_short: realizedShort,
       realized_pnl_long: realizedLong,
       total_dividends: totalDividends,
+      closed,
+      oversold_shares: oversoldShares,
       lots: lotsDetail,
       shares_short: sharesShort,
       shares_long: sharesLong,
@@ -616,20 +641,34 @@ async function executeTool(
         if (userId) {
           const { data } = await supabaseAdmin
             .from("transactions")
-            .select("id, symbol, name, asset_type, transaction_type, shares, price_per_share, total_amount, occurred_at, notes, lot_method, created_at")
+            .select("*") // not a column list: split_ratio may not be migrated yet
             .eq("user_id", userId)
           txns = data || []
         } else if (anonymousTransactions && anonymousTransactions.length > 0) {
           txns = anonymousTransactions
         }
 
-        const rawPositions = computePositionsFromTransactions(txns)
+        // Realized totals cover closed positions too; everything else is open only.
+        const allPositions = computePositionsFromTransactions(txns, { includeClosed: true })
+        const rawPositions = allPositions.filter((p) => !p.closed)
+        const cents = (n: number) => Math.round(n * 100) / 100
+        const realizedShortTerm = allPositions.reduce((s, p) => s + p.realized_pnl_short, 0)
+        const realizedLongTerm = allPositions.reduce((s, p) => s + p.realized_pnl_long, 0)
+        const closedPositions = allPositions.filter((p) => p.closed).map((p) => ({
+          symbol: p.symbol,
+          realizedShortTerm: cents(p.realized_pnl_short),
+          realizedLongTerm: cents(p.realized_pnl_long),
+          totalDividends: cents(p.total_dividends),
+        }))
 
         if (rawPositions.length === 0) {
           return JSON.stringify({
             positions: [],
+            closedPositions,
+            realizedShortTerm: cents(realizedShortTerm),
+            realizedLongTerm: cents(realizedLongTerm),
             message: userId
-              ? "Portfolio is empty -- user has not added any positions yet"
+              ? "No open positions. Any past gains are in closedPositions."
               : "No portfolio in this guest session",
             anonymous: !userId,
           })
@@ -768,13 +807,9 @@ async function executeTool(
         // advisor reason about tax-efficient selling without walking the lots.
         let unrealizedShortTerm = 0
         let unrealizedLongTerm = 0
-        let realizedShortTerm = 0
-        let realizedLongTerm = 0
         for (const p of enriched) {
           unrealizedShortTerm += p.unrealizedShortTerm
           unrealizedLongTerm += p.unrealizedLongTerm
-          realizedShortTerm += p.realizedShortTerm
-          realizedLongTerm += p.realizedLongTerm
         }
 
         const projections = computeProjectionsFromEnriched(enriched)
@@ -795,6 +830,7 @@ async function executeTool(
             realizedLongTerm: round2(realizedLongTerm),
           },
           positions: enriched,
+          closedPositions,
           allocation: { byAssetClass, bySector },
           concentration: { topHoldings, top3Percent: round2(top3Percent) },
           projections: {
@@ -975,7 +1011,7 @@ async function buildPortfolioSnapshot(
   try {
     const { data: txns } = await supabaseAdmin
       .from("transactions")
-      .select("id, symbol, name, asset_type, transaction_type, shares, price_per_share, total_amount, occurred_at, notes, lot_method, created_at")
+      .select("*") // not a column list: split_ratio may not be migrated yet
       .eq("user_id", userId)
     const computed = computePositionsFromTransactions(txns || [])
     if (computed.length > 0) {

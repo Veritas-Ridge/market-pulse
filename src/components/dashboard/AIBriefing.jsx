@@ -1,6 +1,8 @@
 ﻿import { useQuery } from '@tanstack/react-query'
 import { Newspaper, Sparkles, AlertCircle, RefreshCw } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { aiService } from '../../lib/api'
+import { useAuth } from '../../contexts/AuthContext'
 
 /**
  * AIBriefing — Claude-generated daily briefing card.
@@ -27,6 +29,7 @@ function paragraphs(text) {
 }
 
 export default function AIBriefing({ articles, state = 'Arizona' }) {
+  const { isAnonymous } = useAuth()
   const hasArticles = Array.isArray(articles) && articles.length > 0
 
   // Cache key derived from article IDs. If news refreshes with same
@@ -45,12 +48,23 @@ export default function AIBriefing({ articles, state = 'Arizona' }) {
   } = useQuery({
     queryKey: ['briefing', articleKey, state],
     queryFn: () => aiService.generateBriefing(articles, state),
-    enabled: hasArticles,
+    enabled: hasArticles && !isAnonymous,
     staleTime: 30 * 60 * 1000, // 30 min
     gcTime: 2 * 60 * 60 * 1000, // 2 hr
     refetchOnWindowFocus: false,
     retry: 1,
   })
+
+  if (isAnonymous) {
+    return (
+      <BriefingFrame>
+        <div className="text-sm text-text-secondary">
+          <Link to="/login" className="text-gold hover:underline">Sign in</Link>{' '}
+          to get an AI summary of today's stories.
+        </div>
+      </BriefingFrame>
+    )
+  }
 
   if (!hasArticles) {
     return (

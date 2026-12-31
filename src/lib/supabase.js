@@ -1,5 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
-import { computePositions, parsePositionId, defaultLotMethod } from './positionEngine'
+import {
+  computePositions, computeRealizedSummary, assertNoNewOversell, parsePositionId, defaultLotMethod,
+} from './positionEngine'
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
@@ -164,6 +166,17 @@ export const benchApi = {
 // ---- Transactions (source of truth for portfolio state) ----
 // Positions are derived via chronological replay -- see positionEngine.js.
 
+async function listForPosition(userId, symbol, assetType) {
+  const { data, error } = await supabase
+    .from('transactions')
+    .select('*')
+    .eq('user_id', userId)
+    .eq('symbol', symbol)
+    .eq('asset_type', assetType)
+  if (error) throw error
+  return data || []
+}
+
 export const transactionsApi = {
   async list({ symbol, assetType, limit } = {}) {
     const userId = await getUserId()
@@ -193,6 +206,7 @@ export const transactionsApi = {
     notes,
     source,
     lotMethod,
+    splitRatio,
   }) {
     const userId = await getUserId()
     const sharesNum = shares != null ? Number(shares) : null
@@ -200,21 +214,38 @@ export const transactionsApi = {
     const computedAmount = totalAmount != null
       ? Number(totalAmount)
       : (sharesNum != null && priceNum != null ? sharesNum * priceNum : null)
+    const sym = symbol.toUpperCase()
+    const date = occurredAt || new Date().toISOString().slice(0, 10)
+    const isSplit = transactionType === 'split'
+    if (transactionType === 'sell' || isSplit) {
+      const before = await listForPosition(userId, sym, assetType)
+      assertNoNewOversell(before, [...before, {
+        symbol: sym,
+        asset_type: assetType,
+        transaction_type: transactionType,
+        shares: sharesNum,
+        price_per_share: priceNum,
+        split_ratio: splitRatio,
+        occurred_at: date,
+        created_at: new Date().toISOString(),
+      }], sym)
+    }
     const { data, error } = await supabase
       .from('transactions')
       .insert({
         user_id: userId,
-        symbol: symbol.toUpperCase(),
+        symbol: sym,
         name: name || null,
         asset_type: assetType,
         transaction_type: transactionType,
         shares: sharesNum,
         price_per_share: priceNum,
         total_amount: computedAmount != null ? Math.round(computedAmount * 100) / 100 : null,
-        occurred_at: occurredAt || new Date().toISOString().slice(0, 10),
+        occurred_at: date,
         notes: notes || null,
         source: source || 'manual',
         lot_method: transactionType === 'sell' ? (lotMethod || null) : null,
+        ...(isSplit ? { split_ratio: Number(splitRatio) } : {}),
       })
       .select()
       .single()
@@ -231,6 +262,19 @@ export const transactionsApi = {
     if (patch.occurredAt !== undefined) updates.occurred_at = patch.occurredAt
     if (patch.notes !== undefined) updates.notes = patch.notes
     if (patch.transactionType !== undefined) updates.transaction_type = patch.transactionType
+    if (patch.splitRatio !== undefined) updates.split_ratio = patch.splitRatio
+
+    const { data: current, error: fetchErr } = await supabase
+      .from('transactions')
+      .select('symbol, asset_type')
+      .eq('id', id)
+      .eq('user_id', userId)
+      .single()
+    if (fetchErr) throw fetchErr
+    const before = await listForPosition(userId, current.symbol, current.asset_type)
+    const after = before.map((t) => (t.id === id ? { ...t, ...updates } : t))
+    assertNoNewOversell(before, after, current.symbol)
+
     const { data, error } = await supabase
       .from('transactions')
       .update(updates)
@@ -355,6 +399,17 @@ export const portfolioApi = {
       .eq('user_id', userId)
     if (error) throw error
     return computePositions(data || [])
+  },
+
+  // Lifetime realized gains and dividends, closed positions included.
+  async realizedSummary() {
+    const userId = await getUserId()
+    const { data, error } = await supabase
+      .from('transactions')
+      .select('*')
+      .eq('user_id', userId)
+    if (error) throw error
+    return computeRealizedSummary(data || [])
   },
 
   async add({ symbol, name, assetType, shares, costBasisPerShare, purchaseDate, notes }) {

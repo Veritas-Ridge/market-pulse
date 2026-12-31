@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
 import {
   Plus, Pencil, Trash2, RefreshCw, AlertTriangle, X, Check,
-  Receipt, TrendingUp, TrendingDown, Coins, Search,
+  Receipt, TrendingUp, TrendingDown, Coins, Search, Split as SplitIcon,
 } from 'lucide-react'
 import { transactionsApi } from '../lib/supabase'
 
@@ -11,6 +11,7 @@ const TRANSACTION_TYPES = [
   { value: 'buy', label: 'Buy', icon: TrendingUp, color: 'text-positive' },
   { value: 'sell', label: 'Sell', icon: TrendingDown, color: 'text-crimson' },
   { value: 'dividend', label: 'Dividend', icon: Coins, color: 'text-gold' },
+  { value: 'split', label: 'Split', icon: SplitIcon, color: 'text-ivory' },
 ]
 
 const ASSET_TYPES = [
@@ -31,6 +32,7 @@ const TYPE_META = {
   buy: { label: 'Buy', color: 'text-positive', bg: 'bg-positive/10' },
   sell: { label: 'Sell', color: 'text-crimson', bg: 'bg-crimson/10' },
   dividend: { label: 'Dividend', color: 'text-gold', bg: 'bg-gold/10' },
+  split: { label: 'Split', color: 'text-ivory', bg: 'bg-surface-elevated' },
 }
 
 const ASSET_LABEL = {
@@ -52,6 +54,8 @@ const EMPTY_FORM = {
   notes: '',
   drip: false,
   reinvestPrice: '',
+  splitTo: '',
+  splitFrom: '1',
 }
 
 function formatPrice(n) {
@@ -61,6 +65,12 @@ function formatPrice(n) {
 function formatShares(n) {
   if (n == null) return '--'
   return Number(n).toLocaleString('en-US', { maximumFractionDigits: 4 })
+}
+function formatRatio(r) {
+  const n = Number(r)
+  if (!Number.isFinite(n) || n <= 0) return '--'
+  const show = (v) => v.toLocaleString('en-US', { maximumFractionDigits: 4 })
+  return n >= 1 ? `${show(n)} for 1` : `1 for ${show(1 / n)}`
 }
 function formatDate(d) {
   if (!d) return '--'
@@ -170,6 +180,8 @@ export default function Transactions() {
       occurredAt: txn.occurred_at || new Date().toISOString().slice(0, 10),
       lotMethod: txn.lot_method || '',
       notes: txn.notes || '',
+      splitTo: txn.split_ratio != null ? String(txn.split_ratio) : '',
+      splitFrom: '1',
     })
     setFormError('')
     setFormMode('edit')
@@ -192,6 +204,11 @@ export default function Transactions() {
         const price = parseFloat(form.reinvestPrice)
         if (!Number.isFinite(price) || price <= 0) return 'Reinvest price must be > 0'
       }
+    } else if (form.type === 'split') {
+      const to = parseFloat(form.splitTo)
+      const from = parseFloat(form.splitFrom)
+      if (!(to > 0) || !(from > 0)) return 'Enter both sides of the split, e.g. 10 for 1'
+      if (to === from) return 'A 1 for 1 split changes nothing'
     } else {
       const sh = parseFloat(form.shares)
       const pr = parseFloat(form.pricePerShare)
@@ -219,6 +236,11 @@ export default function Transactions() {
       base.shares = null
       base.pricePerShare = null
       base.totalAmount = parseFloat(form.totalAmount)
+    } else if (form.type === 'split') {
+      base.shares = null
+      base.pricePerShare = null
+      base.totalAmount = null
+      base.splitRatio = parseFloat(form.splitTo) / parseFloat(form.splitFrom)
     } else {
       base.shares = parseFloat(form.shares)
       base.pricePerShare = parseFloat(form.pricePerShare)
@@ -239,6 +261,7 @@ export default function Transactions() {
           totalAmount: base.totalAmount,
           occurredAt: base.occurredAt,
           notes: base.notes,
+          splitRatio: base.splitRatio,
         },
       })
     } else if (form.type === 'dividend' && form.drip) {
@@ -402,6 +425,7 @@ export default function Transactions() {
           {filtered.map((t) => {
             const meta = TYPE_META[t.transaction_type] || TYPE_META.buy
             const isDividend = t.transaction_type === 'dividend'
+            const isSplit = t.transaction_type === 'split'
             return (
               <div
                 key={t.id}
@@ -449,7 +473,7 @@ export default function Transactions() {
                 </div>
 
                 <div className="sm:col-span-2 sm:text-right">
-                  {isDividend ? (
+                  {isDividend || isSplit ? (
                     <span className="text-text-muted text-sm">--</span>
                   ) : (
                     <span className="font-mono text-ivory text-sm">
@@ -459,7 +483,11 @@ export default function Transactions() {
                 </div>
 
                 <div className="sm:col-span-2 sm:text-right">
-                  {isDividend ? (
+                  {isSplit ? (
+                    <span className="font-mono text-ivory text-sm">
+                      {formatRatio(t.split_ratio)}
+                    </span>
+                  ) : isDividend ? (
                     <span className="font-mono text-gold text-sm">
                       {formatPrice(t.total_amount)}
                     </span>
@@ -508,6 +536,7 @@ export default function Transactions() {
 function TransactionForm({ form, setForm, mode, pending, error, onSave, onCancel }) {
   const isDividend = form.type === 'dividend'
   const isSell = form.type === 'sell'
+  const isSplit = form.type === 'split'
 
   function updateField(key, value) {
     setForm((prev) => ({ ...prev, [key]: value }))
@@ -598,7 +627,7 @@ function TransactionForm({ form, setForm, mode, pending, error, onSave, onCancel
       </div>
 
       {/* Buy/Sell: shares + price. Dividend: total amount. */}
-      {!isDividend && (
+      {!isDividend && !isSplit && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-[10px] uppercase tracking-wide text-text-muted mb-1.5">
@@ -634,6 +663,42 @@ function TransactionForm({ form, setForm, mode, pending, error, onSave, onCancel
                 Total: {formatPrice(parseFloat(form.shares) * parseFloat(form.pricePerShare))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {isSplit && (
+        <div>
+          <label className="block text-[10px] uppercase tracking-wide text-text-muted mb-1.5">
+            New shares for old shares
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              value={form.splitTo}
+              onChange={(e) => updateField('splitTo', e.target.value)}
+              placeholder="10"
+              aria-label="New shares"
+              className="input w-24 font-mono"
+            />
+            <span className="text-sm text-text-secondary">for</span>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              value={form.splitFrom}
+              onChange={(e) => updateField('splitFrom', e.target.value)}
+              placeholder="1"
+              aria-label="Old shares"
+              className="input w-24 font-mono"
+            />
+          </div>
+          <div className="text-[10px] text-text-muted mt-1">
+            Only add this if your earlier buys use pre-split share counts. Total cost and holding period don't change.
           </div>
         </div>
       )}
