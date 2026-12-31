@@ -27,6 +27,7 @@
 // ────────────────────────────────────────────────────────────
 
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
+import { isTrustedCaller, signInRequired } from '../_shared/auth.ts'
 
 // The model we're using. Locked to a specific version so behavior
 // doesn't drift between deploys. If we want to change models, this
@@ -192,6 +193,8 @@ serve(async (req: Request): Promise<Response> => {
     })
   }
 
+  if (!(await isTrustedCaller(req))) return signInRequired(CORS_HEADERS)
+
   // Env
   const apiKey = Deno.env.get('ANTHROPIC_API_KEY')
   if (!apiKey) {
@@ -223,8 +226,14 @@ serve(async (req: Request): Promise<Response> => {
     })
   }
 
-  const articles = body.articles || []
-  const state = body.state || 'Arizona'
+  // Cap the input so one request can't run up an oversized prompt.
+  const articles = (Array.isArray(body.articles) ? body.articles : []).slice(0, 40).map((a) => ({
+    title: String(a?.title || '').slice(0, 300),
+    description: a?.description ? String(a.description).slice(0, 600) : null,
+    source: String(a?.source || '').slice(0, 80),
+    category: String(a?.category || '').slice(0, 40),
+  }))
+  const state = String(body.state || 'Arizona').slice(0, 40)
 
   if (!Array.isArray(articles) || articles.length === 0) {
     return new Response(

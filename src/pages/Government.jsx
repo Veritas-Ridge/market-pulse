@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import {
   Landmark, TrendingUp, TrendingDown, RefreshCw, AlertTriangle,
   Sparkles, DollarSign, Scale, CreditCard, BarChart3,
@@ -7,6 +8,7 @@ import {
   ArrowUpRight, ArrowDownRight, Receipt, Wallet, Banknote
 , ChevronDown, ChevronRight } from 'lucide-react'
 import { treasuryService, spendingService, statementsService, budgetService } from '../lib/api'
+import { useAuth } from '../contexts/AuthContext'
 
 const GOV_TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -89,8 +91,10 @@ function ErrorCard({ message }) {
 // ════════════════════════════════════════════════════
 
 function GovDashboard() {
+  const { isAnonymous } = useAuth()
   const { data: fiscal, isLoading, error, isFetching, refetch } = useQuery({
-    queryKey: ['treasury-data'],
+    // Guests get the data without the AI outlook, so cache the two separately.
+    queryKey: ['treasury-data', isAnonymous ? 'guest' : 'auth'],
     queryFn: treasuryService.getFiscalOverview,
     staleTime: 30 * 60 * 1000, gcTime: 2 * 60 * 60 * 1000, refetchOnWindowFocus: false,
   })
@@ -127,6 +131,12 @@ function GovDashboard() {
             <div className="font-mono text-xl text-crimson">{billions(fiscal.interest[0].fytdTotal)}</div>
             <div className="text-[10px] text-text-muted mt-1">FY{fiscal.interest[0].fiscalYear}</div>
           </div>
+        </div>
+      )}
+      {isAnonymous && (
+        <div className="card text-sm text-text-secondary">
+          <Link to="/login" className="text-gold hover:underline">Sign in</Link>{' '}
+          to see the AI fiscal and economic outlook.
         </div>
       )}
       {fiscal?.outlook && (

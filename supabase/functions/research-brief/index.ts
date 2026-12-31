@@ -13,6 +13,8 @@
 // Response: { company, quote, history, thesis }
 
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
+import { isTrustedCaller, signInRequired } from '../_shared/auth.ts'
+import { fetchDailyQuote, type DailyQuote } from '../_shared/quote.ts'
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -48,31 +50,6 @@ async function fetchCompany(apiKey: string, symbol: string) {
   }
 }
 
-// --- Polygon: previous close ---
-async function fetchQuote(apiKey: string, symbol: string) {
-  try {
-    const url = `https://api.polygon.io/v2/aggs/ticker/${symbol}/prev?adjusted=true&apiKey=${apiKey}`
-    const res = await fetch(url)
-    if (!res.ok) return null
-    const data = await res.json()
-    if (!data.results || data.results.length === 0) return null
-    const r = data.results[0]
-    const change = r.c - r.o
-    const changePercent = r.o > 0 ? (change / r.o) * 100 : 0
-    return {
-      price: r.c,
-      open: r.o,
-      high: r.h,
-      low: r.l,
-      volume: r.v,
-      change: Math.round(change * 100) / 100,
-      changePercent: Math.round(changePercent * 100) / 100,
-    }
-  } catch {
-    return null
-  }
-}
-
 // --- Polygon: 30-day price history ---
 async function fetchHistory(apiKey: string, symbol: string) {
   try {
@@ -101,7 +78,7 @@ async function generateThesis(
   claudeKey: string,
   symbol: string,
   company: Record<string, unknown> | null,
-  quote: Record<string, unknown> | null,
+  quote: DailyQuote | null,
   history: Array<Record<string, unknown>>,
 ) {
   const companyInfo = company
@@ -109,7 +86,7 @@ async function generateThesis(
     : `Company: ${symbol} (no detailed info available)`
 
   const quoteInfo = quote
-    ? `Current Price: $${quote.price}\nDay Change: ${quote.changePercent}%\nOpen: $${quote.open}, High: $${quote.high}, Low: $${quote.low}`
+    ? `Current Price: $${quote.price}\nDay Change: ${quote.changePercent ?? 'n/a'}%\nOpen: $${quote.open}, High: $${quote.high}, Low: $${quote.low}`
     : 'Current quote unavailable'
 
   const historyInfo = history.length > 0
@@ -176,6 +153,8 @@ serve(async (req: Request): Promise<Response> => {
     })
   }
 
+  if (!(await isTrustedCaller(req))) return signInRequired(CORS_HEADERS)
+
   const polygonKey = Deno.env.get('MASSIVE_API_KEY')
   const claudeKey = Deno.env.get('ANTHROPIC_API_KEY')
 
@@ -196,7 +175,7 @@ serve(async (req: Request): Promise<Response> => {
     })
   }
 
-  const symbol = (body.symbol || '').toUpperCase().trim()
+  const symbol = String(body.symbol || '').toUpperCase().trim().slice(0, 12)
   if (!symbol) {
     return new Response(
       JSON.stringify({ error: 'symbol is required' }),
@@ -208,7 +187,7 @@ serve(async (req: Request): Promise<Response> => {
     // Fetch company, quote, and history in parallel
     const [company, quote, history] = await Promise.all([
       fetchCompany(polygonKey, symbol),
-      fetchQuote(polygonKey, symbol),
+      fetchDailyQuote(polygonKey, symbol),
       fetchHistory(polygonKey, symbol),
     ])
 

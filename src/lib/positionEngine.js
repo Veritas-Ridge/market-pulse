@@ -10,6 +10,7 @@
  *   - buy: appends a new lot
  *   - sell: consumes lots per lot_method (fifo or average_cost; more methods later)
  *   - dividend: tracked cumulatively, no share change
+ *   - split: multiplies shares and divides basis by split_ratio on open lots
  *
  * Per-lot tracking lets us distinguish short-term (<= 365 days held) from
  * long-term (> 365 days) gains for tax purposes. Legacy sells without
@@ -18,6 +19,8 @@
 
 const CLOSED_EPSILON = 1e-8
 const LONG_TERM_DAYS = 365
+// Ignore rounding dust from fractional shares when checking for oversells.
+const OVERSELL_TOLERANCE = 1e-6
 
 function syntheticId(symbol, assetType) {
   return `${symbol}:${assetType}`
@@ -149,7 +152,9 @@ function consumeAverageCost(openLots, shares, sellPrice, sellDate) {
   return { realizedShort, realizedLong }
 }
 
-export function computePositions(transactions) {
+// Closed positions are left out by default. Pass includeClosed to keep them,
+// which any lifetime realized total needs.
+export function computePositions(transactions, { includeClosed = false } = {}) {
   if (!transactions || transactions.length === 0) return []
 
   const groups = new Map()
@@ -167,6 +172,10 @@ export function computePositions(transactions) {
       const da = new Date(a.occurred_at).getTime()
       const db = new Date(b.occurred_at).getTime()
       if (da !== db) return da - db
+      // A split takes effect before the open, so it applies ahead of same-day trades.
+      const sa = a.transaction_type === 'split' ? 0 : 1
+      const sb = b.transaction_type === 'split' ? 0 : 1
+      if (sa !== sb) return sa - sb
       const ca = new Date(a.created_at || a.occurred_at).getTime()
       const cb = new Date(b.created_at || b.occurred_at).getTime()
       return ca - cb
@@ -176,6 +185,7 @@ export function computePositions(transactions) {
     let realizedShort = 0
     let realizedLong = 0
     let totalDividends = 0
+    let oversoldShares = 0
     let firstBuyDate = null
     let latestTouch = null
     let name = null
@@ -202,6 +212,8 @@ export function computePositions(transactions) {
         const sellShares = Number(t.shares) || 0
         const sellPrice = Number(t.price_per_share) || 0
         if (sellShares <= 0) continue
+        const available = openLots.reduce((s, l) => s + l.shares, 0)
+        if (sellShares - available > OVERSELL_TOLERANCE) oversoldShares += sellShares - available
         const [symbol, assetType] = key.split(':')
         const method = resolveLotMethod(t, assetType)
         let rs = 0, rl = 0
@@ -218,11 +230,20 @@ export function computePositions(transactions) {
         realizedLong += rl
       } else if (t.transaction_type === 'dividend') {
         totalDividends += Number(t.total_amount) || 0
+      } else if (t.transaction_type === 'split') {
+        // Total cost and holding period carry over; only the per-share view changes.
+        const ratio = Number(t.split_ratio) || 0
+        if (ratio <= 0) continue
+        for (const lot of openLots) {
+          lot.shares *= ratio
+          lot.costBasis /= ratio
+        }
       }
     }
 
     const totalShares = openLots.reduce((s, l) => s + l.shares, 0)
-    if (totalShares <= CLOSED_EPSILON) continue
+    const closed = totalShares <= CLOSED_EPSILON
+    if (closed && !includeClosed) continue
 
     const totalCost = openLots.reduce((s, l) => s + l.shares * l.costBasis, 0)
     const avgCost = totalShares > 0 ? totalCost / totalShares : 0
@@ -267,6 +288,8 @@ export function computePositions(transactions) {
       realized_pnl_short: realizedShort,
       realized_pnl_long: realizedLong,
       total_dividends: totalDividends,
+      closed,
+      oversold_shares: oversoldShares,
       lots: lotsDetail,
       shares_short: sharesShort,
       shares_long: sharesLong,
@@ -284,6 +307,36 @@ export function computePositions(transactions) {
   })
 
   return positions
+}
+
+// Lifetime realized gains and dividends, including fully closed positions.
+export function computeRealizedSummary(transactions) {
+  const all = computePositions(transactions, { includeClosed: true })
+  const summary = { short: 0, long: 0, total: 0, dividends: 0, closedCount: 0, oversold: [] }
+  for (const p of all) {
+    summary.short += p.realized_pnl_short
+    summary.long += p.realized_pnl_long
+    summary.dividends += p.total_dividends
+    if (p.closed) summary.closedCount += 1
+    if (p.oversold_shares > 0) summary.oversold.push({ symbol: p.symbol, shares: p.oversold_shares })
+  }
+  summary.total = summary.short + summary.long
+  return summary
+}
+
+function totalOversold(transactions) {
+  return computePositions(transactions, { includeClosed: true })
+    .reduce((s, p) => s + p.oversold_shares, 0)
+}
+
+// Throws if `after` sells more shares than were held at the time. Compares with
+// `before` so an old bad record doesn't block unrelated edits.
+export function assertNoNewOversell(before, after, symbol) {
+  const added = totalOversold(after) - totalOversold(before)
+  if (added > OVERSELL_TOLERANCE) {
+    const n = added.toLocaleString('en-US', { maximumFractionDigits: 4 })
+    throw new Error(`This would sell ${n} more ${symbol} shares than you held on that date`)
+  }
 }
 
 export function parsePositionId(id) {

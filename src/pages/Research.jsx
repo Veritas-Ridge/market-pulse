@@ -283,7 +283,7 @@ function MarketOverview() {
       {/* Footer */}
       {overview?.asOf && (
         <div className="text-xs text-text-muted text-right">
-          Data as of {new Date(overview.asOf).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+          Prices as of {new Date(`${overview.asOf.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}
         </div>
       )}
     </div>
@@ -295,6 +295,7 @@ function MarketOverview() {
 // ════════════════════════════════════════════════════
 
 function TickerBrief() {
+  const { isAnonymous } = useAuth()
   const [symbol, setSymbol] = useState('')
   const [searchSymbol, setSearchSymbol] = useState('')
 
@@ -305,11 +306,28 @@ function TickerBrief() {
   } = useQuery({
     queryKey: ['research-brief', searchSymbol],
     queryFn: () => researchService.getTickerBrief(searchSymbol),
-    enabled: !!searchSymbol,
+    enabled: !!searchSymbol && !isAnonymous,
     staleTime: 30 * 60 * 1000,
     gcTime: 2 * 60 * 60 * 1000,
     retry: 1,
   })
+
+  if (isAnonymous) {
+    return (
+      <div className="card-elevated text-center py-16 px-6 max-w-xl mx-auto">
+        <div className="w-12 h-12 rounded-full bg-gold/10 border border-gold-dim flex items-center justify-center mx-auto mb-4">
+          <Lock className="w-5 h-5 text-gold" />
+        </div>
+        <h3 className="font-serif text-xl text-ivory mb-2">Ticker Brief</h3>
+        <p className="text-sm text-text-secondary leading-relaxed mb-6">
+          Look up any ticker for company details, price history, and an AI-written thesis.
+        </p>
+        <Link to="/login" className="btn-primary inline-flex items-center gap-2">
+          Sign in to research a ticker
+        </Link>
+      </div>
+    )
+  }
 
   function handleSearch() {
     if (symbol.trim()) setSearchSymbol(symbol.trim().toUpperCase())

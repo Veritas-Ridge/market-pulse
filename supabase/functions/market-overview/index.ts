@@ -12,6 +12,7 @@
 // Response: { macro, indices, asOf }
 
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
+import { fetchDailyQuote } from '../_shared/quote.ts'
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -71,36 +72,6 @@ async function fetchFredSeries(
   }
 }
 
-// --- Polygon: fetch previous close ---
-async function fetchIndexQuote(
-  apiKey: string,
-  symbol: string,
-): Promise<{
-  price: number | null
-  change: number | null
-  changePercent: number | null
-}> {
-  try {
-    const url = `https://api.polygon.io/v2/aggs/ticker/${symbol}/prev?adjusted=true&apiKey=${apiKey}`
-    const res = await fetch(url)
-    if (!res.ok) return { price: null, change: null, changePercent: null }
-    const data = await res.json()
-    if (!data.results || data.results.length === 0) {
-      return { price: null, change: null, changePercent: null }
-    }
-    const r = data.results[0]
-    const change = r.c - r.o
-    const changePercent = r.o > 0 ? (change / r.o) * 100 : 0
-    return {
-      price: r.c,
-      change: Math.round(change * 100) / 100,
-      changePercent: Math.round(changePercent * 100) / 100,
-    }
-  } catch {
-    return { price: null, change: null, changePercent: null }
-  }
-}
-
 serve(async (req: Request): Promise<Response> => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: CORS_HEADERS })
@@ -134,8 +105,14 @@ serve(async (req: Request): Promise<Response> => {
       ),
       Promise.all(
         INDICES.map(async (idx) => {
-          const quote = await fetchIndexQuote(polygonKey, idx.symbol)
-          return { ...idx, ...quote }
+          const q = await fetchDailyQuote(polygonKey, idx.symbol)
+          return {
+            ...idx,
+            price: q?.price ?? null,
+            change: q?.change ?? null,
+            changePercent: q?.changePercent ?? null,
+            asOf: q?.asOf ?? null,
+          }
         }),
       ),
     ])
@@ -144,7 +121,9 @@ serve(async (req: Request): Promise<Response> => {
       JSON.stringify({
         macro: fredResults,
         indices: indexResults,
-        asOf: new Date().toISOString(),
+        // Trading date of the index prices. fetchedAt is when we asked.
+        asOf: indexResults.map((i) => i.asOf).filter(Boolean).sort().pop() ?? null,
+        fetchedAt: new Date().toISOString(),
       }),
       { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } },
     )

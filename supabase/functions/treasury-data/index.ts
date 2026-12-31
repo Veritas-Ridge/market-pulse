@@ -13,6 +13,7 @@
 // Response: { debt, fiscal, interest, macro, outlook, asOf }
 
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
+import { isTrustedCaller } from '../_shared/auth.ts'
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -229,7 +230,11 @@ serve(async (req: Request): Promise<Response> => {
   const fredKey = Deno.env.get('FRED_API_KEY')
   const claudeKey = Deno.env.get('ANTHROPIC_API_KEY')
 
-  if (!fredKey || !claudeKey) {
+  // Guests get the public Treasury and FRED data. The Claude-written outlook
+  // costs money per call, so it is only generated for signed-in users.
+  const wantsOutlook = await isTrustedCaller(req)
+
+  if (!fredKey || (wantsOutlook && !claudeKey)) {
     return new Response(
       JSON.stringify({ error: 'API keys not configured' }),
       { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } },
@@ -244,7 +249,9 @@ serve(async (req: Request): Promise<Response> => {
       fetchMacroData(fredKey),
     ])
 
-    const outlook = await generateOutlook(claudeKey, debt, fiscal, interest, macro)
+    const outlook = wantsOutlook
+      ? await generateOutlook(claudeKey!, debt, fiscal, interest, macro)
+      : null
 
     return new Response(
       JSON.stringify({
@@ -254,7 +261,7 @@ serve(async (req: Request): Promise<Response> => {
         macro,
         outlook,
         generatedAt: new Date().toISOString(),
-        model: CLAUDE_MODEL,
+        model: outlook ? CLAUDE_MODEL : null,
       }),
       { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } },
     )

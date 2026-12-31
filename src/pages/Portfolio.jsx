@@ -43,6 +43,14 @@ export default function Portfolio() {
     staleTime: 5 * 60 * 1000,
   })
 
+  // Lifetime realized gains, including positions that are fully sold.
+  // Shares the 'portfolio' prefix so existing invalidations refresh it.
+  const { data: realized } = useQuery({
+    queryKey: ['portfolio', 'realized'],
+    queryFn: portfolioApi.realizedSummary,
+    staleTime: 5 * 60 * 1000,
+  })
+
   // Fetch quotes for all held symbols
   const uniqueSymbols = useMemo(
     () => [...new Set(positions.map((p) => p.symbol))],
@@ -100,6 +108,12 @@ export default function Portfolio() {
     if (!Number.isFinite(num)) return '--'
     return num.toLocaleString('en-US', { maximumFractionDigits: 4 })
   }
+  function formatDay(d) {
+    // Date-only string: pin to UTC so it doesn't slip back a day.
+    return new Date(`${d.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', {
+      month: 'short', day: 'numeric', timeZone: 'UTC',
+    })
+  }
   function formatPercent(n) {
     if (n == null) return '--'
     const sign = n >= 0 ? '+' : ''
@@ -122,8 +136,7 @@ export default function Portfolio() {
     let unpricedCount = 0
     let unrealizedShort = 0
     let unrealizedLong = 0
-    let realizedShort = 0
-    let realizedLong = 0
+    let priceDate = null
     for (const p of positions) {
       const q = quotes[p.symbol]
       const pShares = Number(p.shares)
@@ -133,6 +146,8 @@ export default function Portfolio() {
       if (q?.price != null) {
         const value = pShares * q.price
         totalValue += value
+        // Oldest date wins, so one stale quote isn't hidden by fresh ones.
+        if (q.asOf && (!priceDate || q.asOf < priceDate)) priceDate = q.asOf
         if (q.change != null) {
           const prev = pShares * (q.price - q.change)
           dayChange += (value - prev)
@@ -149,8 +164,6 @@ export default function Portfolio() {
         totalValue += cost
         unpricedCount += 1
       }
-      realizedShort += Number(p.realized_pnl_short || 0)
-      realizedLong += Number(p.realized_pnl_long || 0)
     }
     const totalReturn = totalValue - totalCost
     const totalReturnPct = totalCost > 0 ? (totalReturn / totalCost) * 100 : null
@@ -158,7 +171,7 @@ export default function Portfolio() {
     return {
       totalCost, totalValue, dayChange, dayChangePct,
       totalReturn, totalReturnPct, unpricedCount,
-      unrealizedShort, unrealizedLong, realizedShort, realizedLong,
+      unrealizedShort, unrealizedLong, priceDate,
     }
   }, [positions, quotes])
 
@@ -175,6 +188,11 @@ export default function Portfolio() {
             {aggregates.unpricedCount > 0 && (
               <span className="ml-2 text-text-muted">
                 · {aggregates.unpricedCount} showing cost basis (no live quote)
+              </span>
+            )}
+            {aggregates.priceDate && (
+              <span className="ml-2 text-text-muted">
+                · Prices as of {formatDay(aggregates.priceDate)}
               </span>
             )}
           </p>
@@ -245,6 +263,35 @@ export default function Portfolio() {
                 <span>LT {formatSignedDollar(aggregates.unrealizedLong)}</span>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Sells that exceed shares held */}
+      {realized?.oversold?.length > 0 && (
+        <div className="card border-crimson/30 text-sm text-crimson">
+          Recorded sells exceed shares held for{' '}
+          {realized.oversold.map((o) => `${o.symbol} (${formatShares(o.shares)} over)`).join(', ')}.
+          Gains on the extra shares aren't counted. Check for a missing buy or split in{' '}
+          <Link to="/transactions" className="underline">Transactions</Link>.
+        </div>
+      )}
+
+      {/* Realized gains, closed positions included */}
+      {realized && (realized.closedCount > 0 || realized.total !== 0) && (
+        <div className="card">
+          <div className="text-[10px] uppercase tracking-wide text-text-muted mb-1">
+            Realized Gains, All Time
+          </div>
+          <div className={`font-mono text-2xl ${realized.total >= 0 ? 'text-positive' : 'text-crimson'}`}>
+            {formatSignedDollar(realized.total)}
+          </div>
+          <div className="text-[10px] text-text-muted mt-2 flex flex-wrap items-center gap-2 font-mono">
+            <span>ST {formatSignedDollar(realized.short)}</span>
+            <span className="text-border">·</span>
+            <span>LT {formatSignedDollar(realized.long)}</span>
+            <span className="text-border">·</span>
+            <span>{realized.closedCount} closed {realized.closedCount === 1 ? 'position' : 'positions'}</span>
           </div>
         </div>
       )}
